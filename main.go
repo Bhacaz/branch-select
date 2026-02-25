@@ -1,0 +1,390 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/sahilm/fuzzy"
+)
+
+// Branch represents a git branch with metadata
+type Branch struct {
+	Name         string
+	RelativeDate string
+	Subject      string
+	CommitDate   time.Time
+	IsCurrent    bool
+}
+
+// Model represents the state of the TUI application
+type model struct {
+	branches      []Branch
+	filteredItems []Branch
+	cursor        int
+	searchInput   string
+	width         int
+	height        int
+	previewLines  []string
+	err           error
+	currentBranch string
+}
+
+var (
+	titleStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#99ccff")).
+			Padding(0, 1)
+
+	borderStyle = lipgloss.NewStyle().
+			BorderStyle(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#6699cc")).
+			Padding(1, 2)
+
+	selectedItemStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#ffffff")).
+				Background(lipgloss.Color("#6699cc")).
+				Bold(true)
+
+	normalItemStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#cccccc"))
+
+	currentBranchStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#99ff99")).
+				Bold(true)
+
+	inputStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#99ccff"))
+
+	helpStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#888888")).
+			Italic(true)
+
+	previewStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#aaaaaa")).
+			BorderStyle(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#6699cc")).
+			Padding(0, 1)
+)
+
+// getBranches fetches git branches sorted by commit date
+func getBranches() ([]Branch, string, error) {
+	// Get current branch
+	cmd := exec.Command("git", "branch", "--show-current")
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to get current branch: %w", err)
+	}
+	currentBranch := strings.TrimSpace(string(output))
+
+	// Get branches with metadata
+	cmd = exec.Command("git", "for-each-ref",
+		"--sort=-committerdate",
+		"--format=%(refname:short)|%(committerdate:relative)|%(subject)|%(committerdate:iso8601)",
+		"refs/heads/")
+	output, err = cmd.Output()
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to get branches: %w", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	branches := make([]Branch, 0, len(lines))
+
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "|")
+		if len(parts) < 4 {
+			continue
+		}
+
+		commitDate, _ := time.Parse("2006-01-02 15:04:05 -0700", parts[3])
+
+		branch := Branch{
+			Name:         parts[0],
+			RelativeDate: parts[1],
+			Subject:      parts[2],
+			CommitDate:   commitDate,
+			IsCurrent:    parts[0] == currentBranch,
+		}
+		branches = append(branches, branch)
+	}
+
+	return branches, currentBranch, nil
+}
+
+// getGitLog fetches git log preview for a branch
+func getGitLog(branchName string) []string {
+	cmd := exec.Command("git", "log", "--oneline", "--graph", "--color=never", "-15", branchName)
+	output, err := cmd.Output()
+	if err != nil {
+		return []string{"Failed to get git log"}
+	}
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	return lines
+}
+
+// checkoutBranch checks out the specified branch
+func checkoutBranch(branchName string) error {
+	cmd := exec.Command("git", "checkout", branchName)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+func initialModel() (model, error) {
+	branches, currentBranch, err := getBranches()
+	if err != nil {
+		return model{}, err
+	}
+
+	m := model{
+		branches:      branches,
+		filteredItems: branches,
+		cursor:        0,
+		searchInput:   "",
+		currentBranch: currentBranch,
+	}
+
+	// Load initial preview
+	if len(branches) > 0 {
+		m.previewLines = getGitLog(branches[0].Name)
+	}
+
+	return m, nil
+}
+
+func (m model) Init() tea.Cmd {
+	return nil
+}
+
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "ctrl+c", "esc":
+			return m, tea.Quit
+
+		case "enter":
+			if len(m.filteredItems) > 0 && m.cursor < len(m.filteredItems) {
+				selectedBranch := m.filteredItems[m.cursor]
+
+				// Don't checkout if already on the branch
+				if selectedBranch.Name == m.currentBranch {
+					fmt.Printf("Already on branch '%s'\n", selectedBranch.Name)
+					return m, tea.Quit
+				}
+
+				// Quit the TUI first
+				return m, tea.Sequence(
+					tea.Quit,
+					func() tea.Msg {
+						fmt.Printf("Checking out branch: %s\n", selectedBranch.Name)
+						err := checkoutBranch(selectedBranch.Name)
+						if err != nil {
+							fmt.Printf("Error: %v\n", err)
+						}
+						return nil
+					},
+				)
+			}
+
+		case "up":
+			if m.cursor > 0 {
+				m.cursor--
+				if m.cursor < len(m.filteredItems) {
+					m.previewLines = getGitLog(m.filteredItems[m.cursor].Name)
+				}
+			}
+
+		case "down":
+			if m.cursor < len(m.filteredItems)-1 {
+				m.cursor++
+				if m.cursor < len(m.filteredItems) {
+					m.previewLines = getGitLog(m.filteredItems[m.cursor].Name)
+				}
+			}
+
+		case "backspace":
+			if len(m.searchInput) > 0 {
+				m.searchInput = m.searchInput[:len(m.searchInput)-1]
+				m.filterBranches()
+			}
+
+		default:
+			// Add character to search input
+			if len(msg.String()) == 1 {
+				m.searchInput += msg.String()
+				m.filterBranches()
+			}
+		}
+	}
+
+	return m, nil
+}
+
+func (m *model) filterBranches() {
+	if m.searchInput == "" {
+		m.filteredItems = m.branches
+		m.cursor = 0
+		if len(m.branches) > 0 {
+			m.previewLines = getGitLog(m.branches[0].Name)
+		}
+		return
+	}
+
+	// Create a list of branch names for fuzzy matching
+	names := make([]string, len(m.branches))
+	for i, b := range m.branches {
+		names[i] = b.Name
+	}
+
+	matches := fuzzy.Find(m.searchInput, names)
+	m.filteredItems = make([]Branch, 0, len(matches))
+	for _, match := range matches {
+		m.filteredItems = append(m.filteredItems, m.branches[match.Index])
+	}
+
+	// Reset cursor
+	if m.cursor >= len(m.filteredItems) {
+		m.cursor = 0
+	}
+
+	// Update preview
+	if len(m.filteredItems) > 0 && m.cursor < len(m.filteredItems) {
+		m.previewLines = getGitLog(m.filteredItems[m.cursor].Name)
+	} else {
+		m.previewLines = []string{}
+	}
+}
+
+func (m model) View() string {
+	if m.err != nil {
+		return fmt.Sprintf("Error: %v\n", m.err)
+	}
+
+	// Title
+	title := titleStyle.Render("Git Branch Select")
+
+	// Search input
+	searchPrompt := inputStyle.Render(fmt.Sprintf(" Search: %s", m.searchInput))
+	if m.searchInput == "" {
+		searchPrompt = inputStyle.Render(" Search: ")
+	}
+
+	// Branch list
+	var branchList strings.Builder
+	maxItems := 15
+	if m.height > 0 {
+		maxItems = (m.height - 10) // Adjust based on available height
+		if maxItems < 5 {
+			maxItems = 5
+		}
+	}
+
+	start := 0
+	end := len(m.filteredItems)
+
+	// Scroll the view to keep cursor visible
+	if len(m.filteredItems) > maxItems {
+		if m.cursor >= maxItems/2 {
+			start = m.cursor - maxItems/2
+		}
+		end = start + maxItems
+		if end > len(m.filteredItems) {
+			end = len(m.filteredItems)
+			start = end - maxItems
+			if start < 0 {
+				start = 0
+			}
+		}
+	}
+
+	for i := start; i < end && i < len(m.filteredItems); i++ {
+		branch := m.filteredItems[i]
+		prefix := "  "
+		if branch.IsCurrent {
+			prefix = "* "
+		}
+
+		line := fmt.Sprintf("%s%-40s (%s)", prefix, branch.Name, branch.RelativeDate)
+
+		if i == m.cursor {
+			branchList.WriteString(selectedItemStyle.Render(line) + "\n")
+		} else if branch.IsCurrent {
+			branchList.WriteString(currentBranchStyle.Render(line) + "\n")
+		} else {
+			branchList.WriteString(normalItemStyle.Render(line) + "\n")
+		}
+	}
+
+	// Preview section
+	preview := strings.Builder{}
+	preview.WriteString(titleStyle.Render("Preview") + "\n\n")
+	for _, line := range m.previewLines {
+		preview.WriteString(line + "\n")
+	}
+
+	// Help text
+	help := helpStyle.Render("↑↓: navigate • Enter: checkout • Type to search • Esc: cancel")
+
+	// Layout: split into left (branches) and right (preview)
+	leftPanel := lipgloss.JoinVertical(
+		lipgloss.Left,
+		title,
+		"",
+		searchPrompt,
+		"",
+		branchList.String(),
+		"",
+		help,
+	)
+
+	rightPanel := previewStyle.Render(preview.String())
+
+	// Determine widths
+	leftWidth := 60
+	rightWidth := 50
+	if m.width > 0 {
+		totalWidth := m.width - 10
+		leftWidth = totalWidth * 55 / 100
+		rightWidth = totalWidth * 45 / 100
+	}
+
+	leftPanel = lipgloss.NewStyle().Width(leftWidth).Render(leftPanel)
+	rightPanel = lipgloss.NewStyle().Width(rightWidth).Height(25).Render(rightPanel)
+
+	mainContent := lipgloss.JoinHorizontal(lipgloss.Top, leftPanel, "  ", rightPanel)
+
+	return borderStyle.Render(mainContent)
+}
+
+func main() {
+	// Check if we're in a git repository
+	cmd := exec.Command("git", "rev-parse", "--git-dir")
+	if err := cmd.Run(); err != nil {
+		fmt.Println("Error: Not a git repository")
+		os.Exit(1)
+	}
+
+	m, err := initialModel()
+	if err != nil {
+		fmt.Printf("Error initializing: %v\n", err)
+		os.Exit(1)
+	}
+
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	if _, err := p.Run(); err != nil {
+		fmt.Printf("Error: %v\n", err)
+		os.Exit(1)
+	}
+}

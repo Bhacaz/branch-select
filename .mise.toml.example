@@ -1,0 +1,13 @@
+# mise configuration for branch-select
+# This file manages tool versions for the project
+
+[tools]
+# Go is required to build the binary
+go = "latest"
+
+# Bun is used for NPM package scripts and testing
+bun = "latest"
+
+# You can pin specific versions if needed:
+# go = "1.22.0"
+# bun = "1.1.0"

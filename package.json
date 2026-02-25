@@ -1,0 +1,48 @@
+{
+  "name": "branch-select",
+  "version": "1.0.0",
+  "description": "Interactive git branch selector with fuzzy search - built with Go and Bubbletea TUI",
+  "main": "index.js",
+  "bin": {
+    "branch-select": "./bin/branch-select.js"
+  },
+  "scripts": {
+    "postinstall": "bun scripts/postinstall.js",
+    "test": "echo \"No tests yet\" && exit 0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Bhacaz/branch-select.git"
+  },
+  "keywords": [
+    "git",
+    "branch",
+    "selector",
+    "interactive",
+    "fuzzy",
+    "search",
+    "cli",
+    "tui",
+    "bubbletea",
+    "fzf"
+  ],
+  "author": "Bhacaz",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/Bhacaz/branch-select/issues"
+  },
+  "homepage": "https://github.com/Bhacaz/branch-select#readme",
+  "engines": {
+    "bun": ">=1.0.0"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "files": [
+    "bin/",
+    "scripts/",
+    "README.md",
+    "LICENSE"
+  ]
+}

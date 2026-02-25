@@ -1,0 +1,32 @@
+# Go files - not needed in NPM package
+*.go
+go.mod
+go.sum
+Makefile
+
+# Build artifacts
+branch-select
+branch-select-*
+
+# Git files
+.git
+.gitignore
+.github
+
+# Development files
+.vscode
+.idea
+*.swp
+*.swo
+*~
+
+# Installation scripts (only for local dev)
+install.sh
+
+# Documentation (except README)
+*.md
+!README.md
+
+# Other
+mise.toml
+.DS_Store
