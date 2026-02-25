@@ -23,15 +23,16 @@ type Branch struct {
 
 // Model represents the state of the TUI application
 type model struct {
-	branches      []Branch
-	filteredItems []Branch
-	cursor        int
-	searchInput   string
-	width         int
-	height        int
-	previewLines  []string
-	err           error
-	currentBranch string
+	branches       []Branch
+	filteredItems  []Branch
+	matchedIndices [][]int // Store match positions for each filtered item
+	cursor         int
+	searchInput    string
+	width          int
+	height         int
+	previewLines   []string
+	err            error
+	currentBranch  string
 }
 
 var (
@@ -47,7 +48,7 @@ var (
 
 	selectedItemStyle = lipgloss.NewStyle().
 				Foreground(lipgloss.Color("#ffffff")).
-				Background(lipgloss.Color("#6699cc")).
+				Background(lipgloss.Color("#555555")).
 				Bold(true)
 
 	normalItemStyle = lipgloss.NewStyle().
@@ -69,6 +70,11 @@ var (
 			BorderStyle(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("#6699cc")).
 			Padding(0, 1)
+
+	// Highlight style for matching characters
+	matchHighlightStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#ff6b6b")).
+				Bold(true)
 )
 
 // getBranches fetches git branches sorted by commit date
@@ -235,6 +241,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *model) filterBranches() {
 	if m.searchInput == "" {
 		m.filteredItems = m.branches
+		m.matchedIndices = nil
 		m.cursor = 0
 		if len(m.branches) > 0 {
 			m.previewLines = getGitLog(m.branches[0].Name)
@@ -249,9 +256,22 @@ func (m *model) filterBranches() {
 	}
 
 	matches := fuzzy.Find(m.searchInput, names)
-	m.filteredItems = make([]Branch, 0, len(matches))
+
+	// Create a map of matching indices for quick lookup
+	matchMap := make(map[int][]int) // branch index -> matched character indices
 	for _, match := range matches {
-		m.filteredItems = append(m.filteredItems, m.branches[match.Index])
+		matchMap[match.Index] = match.MatchedIndexes
+	}
+
+	// Keep branches in original order (sorted by commit time), only filter
+	m.filteredItems = make([]Branch, 0)
+	m.matchedIndices = make([][]int, 0)
+
+	for i, branch := range m.branches {
+		if matchIndices, exists := matchMap[i]; exists {
+			m.filteredItems = append(m.filteredItems, branch)
+			m.matchedIndices = append(m.matchedIndices, matchIndices)
+		}
 	}
 
 	// Reset cursor
@@ -265,6 +285,37 @@ func (m *model) filterBranches() {
 	} else {
 		m.previewLines = []string{}
 	}
+}
+
+// highlightMatches highlights the matched characters in a string
+func highlightMatches(text string, matchIndices []int, baseStyle lipgloss.Style) string {
+	if len(matchIndices) == 0 {
+		return baseStyle.Render(text)
+	}
+
+	var result strings.Builder
+	matchMap := make(map[int]bool)
+	for _, idx := range matchIndices {
+		matchMap[idx] = true
+	}
+
+	for i, char := range text {
+		if matchMap[i] {
+			// Create highlight style that inherits background from baseStyle
+			highlightStyle := lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#ff6b6b")).
+				Bold(true)
+
+			// Copy background from base style
+			bg := baseStyle.GetBackground()
+			highlightStyle = highlightStyle.Background(bg)
+
+			result.WriteString(highlightStyle.Render(string(char)))
+		} else {
+			result.WriteString(baseStyle.Render(string(char)))
+		}
+	}
+	return result.String()
 }
 
 func (m model) View() string {
@@ -316,15 +367,39 @@ func (m model) View() string {
 			prefix = "* "
 		}
 
-		line := fmt.Sprintf("%s%-40s (%s)", prefix, branch.Name, branch.RelativeDate)
-
-		if i == m.cursor {
-			branchList.WriteString(selectedItemStyle.Render(line) + "\n")
-		} else if branch.IsCurrent {
-			branchList.WriteString(currentBranchStyle.Render(line) + "\n")
-		} else {
-			branchList.WriteString(normalItemStyle.Render(line) + "\n")
+		// Get match indices for highlighting
+		var matchIndices []int
+		if m.matchedIndices != nil && i < len(m.matchedIndices) {
+			matchIndices = m.matchedIndices[i]
 		}
+
+		// Determine the style for this item
+		var baseStyle lipgloss.Style
+		if i == m.cursor {
+			baseStyle = selectedItemStyle
+		} else if branch.IsCurrent {
+			baseStyle = currentBranchStyle
+		} else {
+			baseStyle = normalItemStyle
+		}
+
+		// Highlight the branch name with matched characters
+		highlightedName := highlightMatches(branch.Name, matchIndices, baseStyle)
+
+		// Pad the branch name to maintain alignment
+		// Calculate visual width (we need to account for ANSI codes)
+		padding := 40 - len(branch.Name)
+		if padding < 0 {
+			padding = 0
+		}
+
+		line := fmt.Sprintf("%s%s%s (%s)",
+			baseStyle.Render(prefix),
+			highlightedName,
+			baseStyle.Render(strings.Repeat(" ", padding)),
+			baseStyle.Render(branch.RelativeDate))
+
+		branchList.WriteString(line + "\n")
 	}
 
 	// Preview section
