@@ -349,19 +349,46 @@ func (m model) View() string {
 		help,
 	)
 
-	rightPanel := previewStyle.Render(preview.String())
-
-	// Determine widths
+	// Determine widths - more responsive based on terminal size
 	leftWidth := 60
 	rightWidth := 50
+	previewHeight := 25
+
 	if m.width > 0 {
 		totalWidth := m.width - 10
-		leftWidth = totalWidth * 55 / 100
-		rightWidth = totalWidth * 45 / 100
+
+		// Adjust ratios based on terminal width
+		if m.width > 160 {
+			// Wide screen: cap preview at 40%
+			leftWidth = totalWidth * 60 / 100
+			rightWidth = totalWidth * 40 / 100
+		} else if m.width > 120 {
+			// Medium-wide: balanced
+			leftWidth = totalWidth * 60 / 100
+			rightWidth = totalWidth * 40 / 100
+		} else {
+			// Narrow or default: smaller preview
+			leftWidth = totalWidth * 65 / 100
+			rightWidth = totalWidth * 35 / 100
+		}
+	}
+
+	// Set preview height based on terminal height
+	if m.height > 0 {
+		// Use most of the available height for preview
+		previewHeight = m.height - 10
+		if previewHeight < 15 {
+			previewHeight = 15
+		}
+		if previewHeight > 40 {
+			previewHeight = 40
+		}
 	}
 
 	leftPanel = lipgloss.NewStyle().Width(leftWidth).Render(leftPanel)
-	rightPanel = lipgloss.NewStyle().Width(rightWidth).Height(25).Render(rightPanel)
+
+	// Apply width and height to preview, then apply preview style
+	rightPanel := previewStyle.Width(rightWidth).Height(previewHeight).Render(preview.String())
 
 	mainContent := lipgloss.JoinHorizontal(lipgloss.Top, leftPanel, "  ", rightPanel)
 
